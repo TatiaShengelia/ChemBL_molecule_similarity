@@ -1,0 +1,117 @@
+# Airflow (LocalExecutor) + Postgres (Airflow metadata + chembl_dwh).
+# Data is fetched from the ChemBL REST web service by the pipeline itself.
+# Launch with:  docker compose up -d
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  env_file: .env
+  # The Airflow image runs as UID 50000. On Linux, Docker creates missing
+  # bind-mount targets (./logs) owned by root, which that user cannot write to,
+  # so task logging fails. Set AIRFLOW_UID to your own uid on Linux:
+  #   echo "AIRFLOW_UID=$(id -u)" >> .env
+  # Docker Desktop (Windows/macOS) remaps ownership, so the default is fine there.
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${DWH_USER:-airflow}:${DWH_PASSWORD:-airflow}@postgres:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # Must be IDENTICAL across webserver and scheduler. The webserver signs
+    # log-fetch requests with this key and the scheduler's log server verifies
+    # them; if each container generates its own, every request fails with
+    # `jwt.exceptions.InvalidSignatureError` and task logs will not load in the
+    # UI. Generate a real one with:
+    #   python -c "import secrets; print(secrets.token_hex(32))"
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:-dev-only-shared-key-change-me}
+    PYTHONPATH: /opt/airflow/project
+    PROJECT_ROOT: /opt/airflow/project
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/project/src
+    - ./sql:/opt/airflow/project/sql
+    - ./config:/opt/airflow/project/config
+    # Mounted so the DAG-integrity tests, which need Airflow installed, can run
+    # in the container: docker compose run --rm airflow-scheduler pytest \
+    #   /opt/airflow/project/tests
+    - ./tests:/opt/airflow/project/tests
+    - ./logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      # Sourced from .env (single `$` -- interpolated by Compose, which reads
+      # the project's .env). Defaults keep a fresh clone working.
+      #
+      # WARNING: Postgres only applies POSTGRES_PASSWORD when it FIRST
+      # initializes the data directory. Changing it once pg_data exists does
+      # not change the stored password -- it just makes the containers connect
+      # with the wrong one. To rotate on an existing volume:
+      #   docker compose exec postgres psql -U airflow \
+      #     -c "ALTER USER airflow WITH PASSWORD 'new';"
+      # then update .env to match.
+      POSTGRES_USER: ${DWH_USER:-airflow}
+      POSTGRES_PASSWORD: ${DWH_PASSWORD:-airflow}
+      POSTGRES_DB: airflow     # Airflow metadata DB; chembl_dwh is created by init script
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./docker/init-dwh-db.sh:/docker-entrypoint-initdb.d/init-dwh-db.sh
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        # Credentials come from .env (git-ignored). The `$$` escapes Compose's
+        # own interpolation so the CONTAINER's shell expands them from
+        # env_file -- that way the password never appears in the compose file,
+        # in `docker inspect`, or in git. Defaults keep a fresh clone working.
+        #
+        # `users create` exits non-zero if the admin already exists. Without the
+        # `|| true` a second `docker compose up` fails here, and because
+        # `restart: on-failure` retries forever the webserver/scheduler (which
+        # wait for this service to complete successfully) never start.
+        #
+        # NOTE: because of that `|| true`, changing these values does NOT change
+        # an existing user. To rotate:
+        #   docker compose exec airflow-webserver \
+        #     airflow users reset-password --username admin --password NEW
+        { airflow users create \
+            --username "$${AIRFLOW_ADMIN_USER:-admin}" \
+            --password "$${AIRFLOW_ADMIN_PASSWORD:-admin}" \
+            --firstname admin --lastname admin --role Admin \
+            --email "$${AIRFLOW_ADMIN_EMAIL:-admin@example.com}" || true; }
+    restart: on-failure
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  pg_data:
