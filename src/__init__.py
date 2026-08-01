@@ -1,0 +1,1 @@
+"""ChEMBL molecule similarity package."""
