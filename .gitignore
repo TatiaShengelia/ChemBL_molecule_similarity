@@ -1,0 +1,26 @@
+# Secrets and local configuration
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Tooling / editor state (local only, never part of the deliverable)
+.idea/
+.vscode/
+
+# Generated data and logs
+*.parquet
+*.log
+logs/
+data/
+
+# OS
+.DS_Store
+Thumbs.db

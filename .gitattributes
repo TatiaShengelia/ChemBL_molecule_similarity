@@ -1,0 +1,22 @@
+# Normalise line endings so the repository is byte-identical regardless of the
+# platform it was committed from.
+#
+# Git stores LF internally, but on Windows core.autocrlf=true writes CRLF back
+# into the working tree on checkout. That is harmless for Python and config
+# files, but NOT for anything executed inside the Linux containers: a shell
+# script with CRLF endings fails there with "$'\r': command not found".
+#
+# eol=lf therefore forces LF in the working tree too, on every platform.
+
+* text=auto eol=lf
+
+# Executed inside containers - must be LF.
+*.sh    text eol=lf
+Dockerfile text eol=lf
+
+# Binary: never touch these.
+*.parquet  binary
+*.gz       binary
+*.png      binary
+*.jpg      binary
+*.jpeg     binary
