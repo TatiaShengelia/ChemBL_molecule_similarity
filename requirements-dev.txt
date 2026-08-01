@@ -1,0 +1,16 @@
+-r requirements.txt
+pytest>=7.4
+pytest-cov>=4.1
+flake8>=6.1
+black>=23.9
+isort>=5.12
+moto>=4.2          # mock S3 for tests
+
+# Static type checking. The stub packages are required: without them mypy
+# reports every pandas/yaml/psycopg2 import as untyped. boto3, pyarrow, moto,
+# airflow and rdkit ship no usable type information and are configured as
+# ignored in pyproject.toml.
+mypy>=1.8
+types-PyYAML>=6.0
+types-psycopg2>=2.9
+pandas-stubs>=2.0
