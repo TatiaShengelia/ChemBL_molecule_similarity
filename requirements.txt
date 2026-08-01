@@ -1,0 +1,16 @@
+# Core scientific / cheminformatics
+rdkit==2024.3.5
+numpy>=1.24,<2.0
+pandas>=2.0,<3.0
+pyarrow>=14.0
+
+# Database
+psycopg2-binary>=2.9
+
+# AWS S3
+boto3>=1.28
+
+# Config / utils
+PyYAML>=6.0
+python-dotenv>=1.0
+requests>=2.31

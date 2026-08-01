@@ -1,0 +1,49 @@
+# Static, non-secret pipeline configuration.
+# Secrets and environment-specific values come from environment variables (.env).
+
+fingerprints:
+  radius: 2
+  n_bits: 2048
+  chunk_size: 50000          # rows of compound_structures per fingerprint file
+
+similarity:
+  chosen_molecule_limit: 100 # number of source molecules to search for
+  top_n: 10                  # top-N most similar targets kept per source
+  score_precision: 6         # rounding for stored Tanimoto scores
+  scoring_chunk_size: 200000 # corpus rows scored per vectorised block
+
+s3:
+  layout:
+    bronze: bronze                      # -> <prefix>/bronze/<resource>/offset-*.jsonl.gz
+    fingerprints: fingerprints          # -> <prefix>/fingerprints/part-*.parquet
+    similarity_full: similarity/full    # -> <prefix>/similarity/full/<source>.parquet
+    similarity_top: similarity/top10    # -> <prefix>/similarity/top10/top10.parquet
+    sources: sources                    # -> <prefix>/sources/source_molecules.parquet
+
+# DWH layers follow the medallion naming convention.
+#   bronze = raw API payloads landed as-is in S3 (not in PostgreSQL)
+#   silver = cleansed, typed, conformed ChEMBL entities (the 4 required tables)
+#   gold   = dimensional data mart (star schema) + analytical views
+dwh:
+  silver_schema: silver
+  gold_schema: gold
+
+# ChEMBL REST web service ingestion (https://www.ebi.ac.uk/chembl/api/data/).
+# The pipeline pages through the API automatically; the rate limiter keeps
+# request throughput polite. INGEST_MOLECULE_LIMIT / INGEST_ID_LOOKUP_LIMIT
+# (env) can cap each endpoint for testing; leave them empty for a full run.
+chembl_api:
+  base_url: https://www.ebi.ac.uk
+  page_size: 1000            # ChEMBL max page size
+  rate_limit_per_sec: 5      # max API requests per second
+  max_retries: 5             # retries with backoff on 429/5xx
+  db_batch: 5000             # rows buffered before each bulk insert + commit
+  # Pages fetched in parallel. Measured ~1.9x throughput at 4 workers; more
+  # gives little because ChEMBL contends. Pages are still committed strictly
+  # in offset order, so the checkpoint stays gap-free. Set to 1 for the
+  # original serial behaviour.
+  fetch_workers: 4
+  # Land every raw API page in the bronze layer before parsing it. Disable
+  # (BRONZE_ENABLED=false) only if bucket storage is constrained; a full run
+  # writes roughly 1-2 GB of gzipped JSON.
+  land_bronze: true

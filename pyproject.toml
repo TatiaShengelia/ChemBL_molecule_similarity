@@ -1,0 +1,44 @@
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.10"
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+exclude = ['^\.venv/']
+
+# Packages that ship no type information at all. mypy can infer nothing about
+# them, so silence the import error rather than pretend otherwise.
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*", "pyarrow.*", "moto.*", "airflow.*"]
+ignore_missing_imports = true
+
+# These DO have stubs, pinned in requirements-dev.txt, and mypy uses them
+# whenever they are installed. The override only stops mypy hard-failing when
+# it is run from an environment where the dev requirements are absent -- which
+# otherwise buries real findings under a wall of "library stubs not installed".
+[[tool.mypy.overrides]]
+module = ["pandas.*", "yaml.*", "psycopg2.*"]
+ignore_missing_imports = true
+
+# RDKit does ship stubs, but they are unusable: rdkit-stubs/Chem/rdmolfiles.pyi
+# contains a syntax error that aborts the entire mypy run, and several
+# signatures are wrong (CreateFromBinaryText is annotated as str-only but
+# accepts bytes at runtime, which is exactly how we use it). Skip following
+# them and treat RDKit as untyped.
+[[tool.mypy.overrides]]
+module = ["rdkit.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true   # without this, skip does not apply to .pyi
+ignore_missing_imports = true
+ignore_errors = true
