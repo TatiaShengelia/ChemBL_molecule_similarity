@@ -120,7 +120,10 @@ with DAG(
     dag_id="chembl_molecule_similarity",
     description="Ingest ChEMBL, fingerprint, Tanimoto top-10, build data mart & views",
     default_args=default_args,
-    schedule_interval=None,          # manual / on-demand
+    # `schedule` is the modern spelling; `schedule_interval` was deprecated in
+    # Airflow 2.4 and removed in 3.x. None = manual / on-demand only, which is
+    # deliberate: see "Why there is no schedule" in the README.
+    schedule=None,
     start_date=datetime(2024, 1, 1),
     catchup=False,
     max_active_runs=1,
