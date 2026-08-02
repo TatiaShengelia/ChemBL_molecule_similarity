@@ -16,7 +16,8 @@ airflow = pytest.importorskip("airflow")  # noqa: F841
 from airflow.models import DagBag  # noqa: E402
 
 DAG_ID = "chembl_molecule_similarity"
-EXPECTED_TASKS = {
+PIPELINE_ORDER = [
+    "check_s3_access",
     "init_dwh",
     "ingest_chembl",
     "build_fingerprints",
@@ -24,7 +25,8 @@ EXPECTED_TASKS = {
     "load_datamart",
     "backfill_legacy_properties",
     "create_views",
-}
+]
+EXPECTED_TASKS = set(PIPELINE_ORDER)
 
 
 def _dags_folder():
@@ -63,15 +65,7 @@ def test_expected_tasks_are_present(dagbag):
 
 def test_pipeline_order_is_linear(dagbag):
     dag = dagbag.dags[DAG_ID]
-    order = [
-        "init_dwh",
-        "ingest_chembl",
-        "build_fingerprints",
-        "similarity_search",
-        "load_datamart",
-        "backfill_legacy_properties",
-        "create_views",
-    ]
+    order = PIPELINE_ORDER
     for upstream, downstream in zip(order, order[1:]):
         assert downstream in dag.get_task(upstream).downstream_task_ids
 
