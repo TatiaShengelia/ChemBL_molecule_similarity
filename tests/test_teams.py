@@ -30,7 +30,17 @@ LEGACY_URL = "https://outlook.office.com/webhook/abc/IncomingWebhook/def"
 
 @pytest.fixture
 def posted(monkeypatch):
-    """Capture what would be POSTed instead of sending it."""
+    """Capture what would be POSTed instead of sending it.
+
+    Also clears the card-appearance variables. Without this the tests inherit
+    whatever is in the ambient environment -- they pass on a bare checkout but
+    fail inside the container, where docker-compose loads the real .env and the
+    card gains a name and an image block. Tests that want those set them.
+    """
+    for var in ("NOTIFY_AUTHOR_NAME", "NOTIFY_AUTHOR_IMAGE_URL",
+                "NOTIFY_AUTHOR_IMAGE_SIZE", "TEAMS_WEBHOOK_URL"):
+        monkeypatch.delenv(var, raising=False)
+
     calls = []
 
     class _Response:
