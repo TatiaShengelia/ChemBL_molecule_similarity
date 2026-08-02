@@ -155,7 +155,7 @@ docker compose up -d
 ```
 
 > **This starts Airflow. It does not run the pipeline.** The DAG is defined with
-> `schedule_interval=None` and starts paused, so **nothing is ingested and
+> `schedule=None` and starts paused, so **nothing is ingested and
 > nothing is written to S3 until you trigger it by hand** in Step 3. If you run
 > `docker compose up` and then find the S3 prefix empty and the `silver`/`gold`
 > schemas missing, that is expected - you have not reached Step 3 yet.
@@ -194,6 +194,37 @@ yours, and that the prefix is writable - otherwise a typo in `S3_BUCKET` would
 only surface at the first upload in `build_fingerprints`, i.e. *after* the
 multi-hour ingest. It never creates a bucket: auto-creating would turn a typo
 into a silently-created junk bucket instead of a loud failure.
+
+### Why there is no schedule
+
+The DAG is declared `schedule=None` - manual trigger only. That is a decision,
+not an omission.
+
+A full run takes several hours and depends entirely on a third-party service
+that demonstrably goes down (the ChEMBL API returned HTTP 500 for roughly an
+hour during development). Putting that on a cron would mean runs starting while
+the previous one is still going, or firing into a dead upstream and burning
+retries unattended. `max_active_runs=1` would then be suppressing a problem the
+schedule created. ChEMBL itself publishes roughly one release a quarter, so
+there is no daily or hourly cadence worth tracking.
+
+To schedule it anyway, set `schedule` to a cron expression or a `timedelta` -
+for example `schedule="@monthly"`. Everything else in the pipeline already
+supports unattended operation: the ingest checkpoints and resumes, the DDL is
+idempotent, and every task alerts on failure.
+
+### Re-running a single stage
+
+You do not have to re-run the whole chain. In the Airflow UI, click the task you
+want to start from, choose **Clear**, and tick **Downstream**. That task and
+everything after it re-run inside the existing DAG run, leaving earlier work
+untouched.
+
+This is the normal way to iterate: `similarity_search` onward takes minutes,
+while `ingest_chembl` and `build_fingerprints` are the expensive stages and
+rarely need repeating. `ingest_chembl` is cheap to re-run in any case - it reads
+`silver.ingest_checkpoint`, sees the endpoint is complete, and returns
+immediately.
 
 ### Step 4 - watch it
 
@@ -433,7 +464,7 @@ ten spec-mandated properties - three of which (`alogp`, `aromatic_rings`,
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                 # 92 pass locally; the DAG test skips without Airflow
+pytest                 # 100 tests; 95 pass locally, 5 need Airflow (see below)
 flake8 .               # PEP8 / style
 mypy .                 # static type checking
 ```
@@ -443,7 +474,11 @@ Covered: Morgan fingerprinting and packed-bit serialisation, Tanimoto scoring
 tie flag, the ChEMBL client's paging/resume logic, bronze landing, the S3
 preflight check, config loading, the S3 store and the full similarity step
 (all against `moto`'s mock S3), and the gold loader's SQL shape. DAG-integrity
-tests need Airflow and are skipped outside the container; run them with:
+tests need Airflow, which is not a project dependency, so `test_dag_integrity.py`
+skips outside the container. Depending on your pytest version that appears as
+either `1 skipped` (the module skipped as a unit) or `5 skipped` (its five test
+functions counted individually) - both mean the same thing. Run them properly
+with:
 
 ```bash
 docker compose run --rm airflow-scheduler pytest /opt/airflow/project/tests
@@ -670,3 +705,29 @@ Whole dataset:
 All four levels come from a single `GROUPING SETS` query with no `UNION`.
 `'TOTAL'` is produced via `GROUPING()`, so a genuine NULL in the data stays
 NULL rather than being mislabelled as an aggregate.
+
+## 10. Known limitations and trade-offs
+
+Each of these is a deliberate decision or a measured constraint, not an
+oversight. The linked section gives the reasoning and the evidence.
+
+| # | Limitation | Why it stands |
+|---|---|---|
+| 1 | **A full ingest takes hours.** ~2.9M molecule records, ~9 GB of uncompressed JSON, over a REST API | Requirement 1 mandates the web service; ChEMBL's bulk dumps would take minutes but are out of scope. `only=` saves 18% of bytes and no time, nested `only=` is unsupported, and gzip is not served - all measured. Parallel fetching (1.84x) is the only lever that works. See [section 3](#ingest-throughput) |
+| 2 | **`cx_logp` and `molecular_species` are always NULL** | ChemAxon-derived fields that ChEMBL release 37 no longer publishes. The columns are kept because requirement 6a names them; `LEGACY_PROPS_PATH` backfills them from an older release if you have one. See [section 6c](#6c-data-note-cx_logp-and-molecular_species) |
+| 3 | **Distinct molecules can score exactly 1.0** | Requirement 2 specifies *binary* Morgan fingerprints, which record which atom environments exist, not how many. Alkyl homologs (C12 through C20) and stereoisomers therefore collapse to identical bit vectors. Count-based fingerprints would separate them but deviate from the spec. See [section 9](#why-some-pairs-score-exactly-10000) |
+| 4 | **Orphaned `similarity/full/` files are reported, not deleted** | Changing the source set leaves the previous run's per-source tables behind. The documented IAM policy grants Get/Put/List but not `s3:DeleteObject`, so `similarity_search` logs them instead of removing them. Nothing reads them. See [section 5](#5-what-lands-in-s3) |
+| 5 | **The two ingest endpoints cap separately** | `INGEST_MOLECULE_LIMIT` does not cap `chembl_id_lookup`; they page independently, so a shared cap would load N unrelated lookup ids. Setting only one is the most common setup mistake. See [section 4b](#4b-troubleshooting-the-first-run) |
+| 6 | **No schedule - manual trigger only** | A multi-hour job against an upstream that returned HTTP 500 for an hour during development is a poor fit for cron. See [Why there is no schedule](#why-there-is-no-schedule) |
+| 7 | **The 100 source molecules are a sample, not a prescribed set** | The task specifies how many, not which. The default is a deterministic `ORDER BY md5(chembl_id)` sample, overridable via `SOURCE_IDS_PATH`, and the chosen set is written to S3 so any run is reproducible. See [section 5b](#5b-which-100-molecules-are-searched-and-why) |
+| 8 | **Only the top-10 pairs reach the data mart** | The full similarity tables are ~2.9M rows *per source molecule* - they live in S3 as Parquet (requirement 4) and are not queryable from SQL. Requirements 7 and 8 operate on the top-10 only |
+| 9 | **5 of the 100 tests need Airflow** | `test_dag_integrity.py` skips outside the container, since Airflow is supplied by the Docker image rather than `requirements.txt`. See [section 7](#7-tests) |
+
+Two things that are **not** limitations, though they look like candidates:
+
+- **Bronze is complete.** Every page fetched by `ingest_chembl` is landed before
+  parsing, so silver is re-derivable without re-contacting ChEMBL - unless
+  `BRONZE_ENABLED=false`, which trades that guarantee for ~1-2 GB of storage.
+- **Re-running one stage is supported.** Clear a task with *Downstream* selected
+  rather than re-triggering the DAG. See
+  [Re-running a single stage](#re-running-a-single-stage).
